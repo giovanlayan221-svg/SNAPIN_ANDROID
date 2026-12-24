@@ -1,14 +1,24 @@
-name: Build APK
+name: Build APK & Release
 
-# Jalan otomatis tiap ada file baru di repo, atau manual dari tab Actions.
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
+    paths-ignore:
+      - '**.md'
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -17,17 +27,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Project bisa ada di root repo, di dalam subfolder (mis. SNAPIN_ANDROID/), atau masih berupa file zip.
-      # Langkah ini mengekstrak zip (kalau ada) lalu mencari folder yang berisi settings.gradle(.kts).
       - name: Temukan folder project
         run: |
-          for z in $(find . -maxdepth 3 -type f -iname "snapin-android*.zip" -not -path "./.git/*"); do
+          find . -maxdepth 3 -type f -iname "snapin-android*.zip" -not -path "./.git/*" -print0 | while IFS= read -r -d '' z; do
             echo "Mengekstrak $z"
             unzip -o "$z" -d "$(dirname "$z")"
           done
           S=$(find . -maxdepth 4 -type f \( -name settings.gradle.kts -o -name settings.gradle \) -not -path "./.git/*" | awk '{print length($0) " " $0}' | sort -n | head -1 | cut -d' ' -f2-)
           if [ -z "$S" ]; then
-            echo "::error::settings.gradle(.kts) tidak ditemukan. Pastikan isi project (folder app, settings.gradle.kts, build.gradle.kts) ada di repo."
+            echo "::error::settings.gradle(.kts) tidak ditemukan."
             find . -maxdepth 3 -not -path "./.git/*" | head -60
             exit 1
           fi
@@ -39,23 +47,40 @@ jobs:
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || yes | $ANDROID_HOME/tools/bin/sdkmanager --licenses >/dev/null 2>&1 || true
 
-      # Wajib Gradle 8.x (AGP 8.5.2 tidak jalan di Gradle 9)
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Siapkan kunci tanda tangan
+        env:
+          KS_B64: ${{ secrets.SNAPIN_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.SNAPIN_STORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.SNAPIN_KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.SNAPIN_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/snapin.keystore"
+            {
+              echo "SNAPIN_KEYSTORE_PATH=$RUNNER_TEMP/snapin.keystore"
+              echo "SNAPIN_STORE_PASSWORD=$KS_PASS"
+              echo "SNAPIN_KEY_ALIAS=${KS_ALIAS:-snapin}"
+              echo "SNAPIN_KEY_PASSWORD=${KS_KEYPASS:-$KS_PASS}"
+            } >> "$GITHUB_ENV"
+            echo "Kunci tanda tangan tetap dipakai."
+          else
+            echo "::error::Secrets SNAPIN_KEYSTORE_BASE64 dan SNAPIN_STORE_PASSWORD belum diisi."
+            exit 1
+          fi
+
       - name: Install Gradle 8.7
         run: |
           wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip -O "$RUNNER_TEMP/gradle.zip"
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/gradle-8.7/bin/gradle" --version
 
-      - name: Build debug APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          "$RUNNER_TEMP/gradle-8.7/bin/gradle" wrapper --gradle-version 8.7
-          ./gradlew assembleDebug --stacktrace
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: snapin-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
-          
+      - name: Build APK
+        working-direct
