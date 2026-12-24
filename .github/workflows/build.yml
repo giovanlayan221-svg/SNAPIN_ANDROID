@@ -83,4 +83,35 @@ jobs:
           "$RUNNER_TEMP/gradle-8.7/bin/gradle" --version
 
       - name: Build APK
-        working-direct
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          "$RUNNER_TEMP/gradle-8.7/bin/gradle" wrapper --gradle-version 8.7
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Beri nama APK sesuai versi
+        run: |
+          VER=$(grep -m1 'versionName' "$PROJECT_DIR/app/build.gradle.kts" | sed -E 's/.*"([^"]+)".*/\1/')
+          [ -z "$VER" ] && VER=dev
+          cp "$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk" "$RUNNER_TEMP/snapin-v$VER.apk"
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "APK_FILE=$RUNNER_TEMP/snapin-v$VER.apk" >> "$GITHUB_ENV"
+
+      - name: Upload APK (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapin-apk
+          path: ${{ env.APK_FILE }}
+          retention-days: 14
+
+      - name: Publikasikan ke GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${APP_VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+            echo "Release $TAG diperbarui."
+          else
+            gh release create "$TAG" "$APK_FILE" --target "$GITHUB_SHA" --title "Snapin $APP_VERSION" --notes "APK Snapin versi $APP_VERSION (dibuat otomatis oleh GitHub Actions)."
+            echo "Release $TAG dibuat."
+          fi
