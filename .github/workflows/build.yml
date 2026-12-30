@@ -1,5 +1,7 @@
 name: Build APK & Release
 
+# Jalan otomatis tiap push ke main/master (kecuali hanya ubah catatan), saat membuat tag v*, atau manual dari tab Actions.
+# Repo PUBLIC: runner standar ubuntu-latest gratis tanpa batas menit.
 on:
   workflow_dispatch:
   push:
@@ -8,12 +10,13 @@ on:
     paths-ignore:
       - '**.md'
 
+# Batalkan build lama kalau ada push baru (hemat waktu)
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: write   # perlu untuk membuat GitHub Release
 
 jobs:
   build:
@@ -27,15 +30,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # Project bisa ada di root repo, di dalam subfolder, atau masih berupa file zip.
       - name: Temukan folder project
         run: |
-          find . -maxdepth 3 -type f -iname "snapin-android*.zip" -not -path "./.git/*" -print0 | while IFS= read -r -d '' z; do
-            echo "Mengekstrak $z"
-            unzip -o "$z" -d "$(dirname "$z")"
-          done
+          # Aman untuk nama file yang mengandung spasi, mis. "snapin-android-v43 (1).zip"
+          # Hanya ZIP dengan nomor versi TERTINGGI yang diekstrak
+          Z=$(find . -maxdepth 3 -type f -iname "snapin-android*.zip" -not -path "./.git/*" | sort -V | tail -1)
+          if [ -n "$Z" ]; then
+            echo "Memakai $Z"
+            unzip -o "$Z" -d "$(dirname "$Z")"
+          fi
           S=$(find . -maxdepth 4 -type f \( -name settings.gradle.kts -o -name settings.gradle \) -not -path "./.git/*" | awk '{print length($0) " " $0}' | sort -n | head -1 | cut -d' ' -f2-)
           if [ -z "$S" ]; then
-            echo "::error::settings.gradle(.kts) tidak ditemukan."
+            echo "::error::settings.gradle(.kts) tidak ditemukan. Pastikan isi project (folder app, settings.gradle.kts, build.gradle.kts) ada di repo."
             find . -maxdepth 3 -not -path "./.git/*" | head -60
             exit 1
           fi
@@ -47,6 +54,7 @@ jobs:
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || yes | $ANDROID_HOME/tools/bin/sdkmanager --licenses >/dev/null 2>&1 || true
 
+      # Cache Gradle supaya build berikutnya lebih cepat
       - uses: actions/cache@v4
         with:
           path: |
@@ -55,6 +63,8 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      # Kunci tanda tangan dari GitHub Secrets (tidak disimpan di repo).
+      # Secrets: SNAPIN_KEYSTORE_BASE64, SNAPIN_STORE_PASSWORD, (opsional) SNAPIN_KEY_ALIAS, SNAPIN_KEY_PASSWORD
       - name: Siapkan kunci tanda tangan
         env:
           KS_B64: ${{ secrets.SNAPIN_KEYSTORE_BASE64 }}
@@ -72,10 +82,11 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "Kunci tanda tangan tetap dipakai."
           else
-            echo "::error::Secrets SNAPIN_KEYSTORE_BASE64 dan SNAPIN_STORE_PASSWORD belum diisi."
+            echo "::error::Secrets SNAPIN_KEYSTORE_BASE64 dan SNAPIN_STORE_PASSWORD belum diisi. Build release butuh kunci tetap."
             exit 1
           fi
 
+      # Wajib Gradle 8.x (AGP 8.5.2 tidak jalan di Gradle 9)
       - name: Install Gradle 8.7
         run: |
           wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip -O "$RUNNER_TEMP/gradle.zip"
@@ -103,6 +114,7 @@ jobs:
           path: ${{ env.APK_FILE }}
           retention-days: 14
 
+      # APK ditaruh di GitHub Releases (tag v<versi>) supaya bisa diunduh kapan saja lewat tab Releases.
       - name: Publikasikan ke GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
